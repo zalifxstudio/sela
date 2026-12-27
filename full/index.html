@@ -21,6 +21,7 @@ label { display: grid; gap: 3px; font-size: 13px; color: #b9c2d8; } input[type=t
 #msg { min-height: 21px; color: #ffb3a1; } #msg.ok { color: #a9f0c4; } a { color: #ffd08a; font-size: 14px; }
 @media (max-aspect-ratio: 1/1) { body { grid-template-columns: 1fr; grid-template-rows: 28dvh 1fr; } main { padding: 24px; align-content: start; justify-items: center; } }
 @media (max-height: 480px) { form { gap: 7px; } h2 { font-size: 20px; } form > p { display: none; } .go { padding: 12px; } input[type=text], input[type=password] { padding: 8px 12px; } }
+[hidden] { display: none !important; } section { display: grid; gap: 12px; max-width: 380px; } .sub { font: 600 15px/1 inherit; font-family: inherit; min-height: 44px; border: 1px solid #46506e; border-radius: 99px; background: none; color: #fff; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -31,7 +32,8 @@ label { display: grid; gap: 3px; font-size: 13px; color: #b9c2d8; } input[type=t
   <label>Password<span class="pw"><input type="password" id="p" autocomplete="current-password" autocapitalize="none" spellcheck="false" required><button type="button" id="eye">Lihat</button></span></label>
   <label class="keep"><input type="checkbox" id="k" checked> Tetap masuk di perangkat ini</label>
   <button class="go" id="go">Masuk</button><div id="msg" role="status"></div><a href="../">Main demo dulu</a>
-</form></main>
+</form>
+<section id="lock" hidden><h2>Kunci akun ke perangkat ini?</h2><p>Satu akun hanya untuk satu perangkat. Setelah dikunci, akun ini hanya bisa dibuka dari browser yang sedang kamu pakai sekarang.</p><p>Jangan pakai mode samaran, dan jangan hapus data browser. Kalau ganti HP, minta reset ke penjual.</p><button class="go" id="yes">Kunci dan main</button><button class="sub" id="no">Batal</button></section></main>
 <script>
 (() => {
   const $ = (i) => document.getElementById(i), msg = (t, ok) => { $('msg').textContent = t; $('msg').className = ok ? 'ok' : ''; }, enc = new TextEncoder();
@@ -39,31 +41,59 @@ label { display: grid; gap: 3px; font-size: 13px; color: #b9c2d8; } input[type=t
   // the opened key is kept as a non-extractable CryptoKey, never as text
   const db = (mode, fn) => new Promise((ok, no) => { const o = indexedDB.open('sela-full', 1); o.onupgradeneeded = () => o.result.createObjectStore('k'); o.onerror = () => no(o.error); o.onsuccess = () => { const t = o.result.transaction('k', mode), q = fn(t.objectStore('k')); t.oncomplete = () => { o.result.close(); ok(q.result); }; t.onerror = () => no(t.error); }; });
   const getJson = async (f) => { const r = await fetch(f, { cache: 'no-cache' }); if (!r.ok) throw new Error('net'); return r.json(); };
-  async function unlock(u, p) {
-    const K = await getJson('kunci.json'), id = [...new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(K.garam + name(u))))].slice(0, 12).map((x) => x.toString(16).padStart(2, '0')).join(''), a = K.akun[id];
-    if (!a) return null;
-    const base = await crypto.subtle.importKey('raw', enc.encode(pass(p)), 'PBKDF2', false, ['deriveKey']);
-    const wrap = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: bytes(a.g), iterations: K.putaran }, base, { name: 'AES-GCM', length: 256 }, false, ['unwrapKey']);
-    try { return await crypto.subtle.unwrapKey('raw', bytes(a.k), wrap, { name: 'AES-GCM', iv: bytes(a.i) }, 'AES-GCM', false, ['decrypt']); } catch { return null; }
+  const get = (k) => db('readonly', (s) => s.get(k)), put = (k, v) => db('readwrite', (s) => s.put(v, k)), del = (k) => db('readwrite', (s) => s.delete(k)), fail = (c) => { const e = new Error(c); e.code = c; return e; };
+  const TEXT = { salah: 'Username atau password salah.', lain: 'Akun ini sudah terkunci di perangkat lain. Minta reset ke penjual kalau kamu ganti perangkat.', cabut: 'Akses akun ini berubah. Silakan masuk lagi.', simpan: 'Browser ini tidak mengizinkan penyimpanan. Buka lewat Chrome atau Safari biasa, bukan mode samaran.', net: 'Tidak bisa menghubungi server. Periksa internet lalu coba lagi.', sibuk: 'Server sedang sibuk. Coba lagi beberapa menit lagi.' };
+  let S; const conf = async () => (S ||= await getJson('server.json'));
+  const call = async (url, opt) => { let r; try { r = await fetch(url, { cache: 'no-store', ...opt }); } catch { throw fail('net'); } if (r.status === 429 || r.status >= 500) throw fail('sibuk'); return r; };
+  const post = (url, body, head) => call(url, { method: 'POST', headers: { 'content-type': 'application/json', ...head }, body: JSON.stringify(body) });
+  // this browser's own identity: made once, kept even after signing out, because the account is tied to it
+  async function device() {
+    const K = '?key=' + (await conf()).kunciApi; let d; try { d = await get('perangkat'); } catch { throw fail('simpan'); }
+    if (d) { const r = await post('https://securetoken.googleapis.com/v1/token' + K, { grant_type: 'refresh_token', refresh_token: d.rt }), j = await r.json(); if (r.ok) return { uid: j.user_id, t: j.id_token }; if (!/USER_NOT_FOUND|TOKEN_EXPIRED|INVALID_REFRESH_TOKEN|USER_DISABLED/.test(j.error?.message)) throw fail('sibuk'); }
+    const r = await post('https://identitytoolkit.googleapis.com/v1/accounts:signUp' + K, { returnSecureToken: true }), j = await r.json(); if (!r.ok) throw fail('sibuk');
+    try { await put('perangkat', { rt: j.refreshToken }); if (!(await get('perangkat'))) throw 0; } catch { throw fail('simpan'); } navigator.storage?.persist?.(); return { uid: j.localId, t: j.idToken };
+  }
+  const docs = async () => `projects/${(await conf()).proyek}/databases/(default)/documents`, read = async (p, t) => call(`https://firestore.googleapis.com/v1/${await docs()}/${p}`, t && { headers: { authorization: 'Bearer ' + t } });
+  async function derive(u, p) {
+    const C = await conf(), id = [...new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(C.garam + name(u))))].slice(0, 12).map((x) => x.toString(16).padStart(2, '0')).join('');
+    const base = await crypto.subtle.importKey('raw', enc.encode(pass(p)), 'PBKDF2', false, ['deriveBits']), b = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode(C.garam + ':' + name(u)), iterations: C.putaran }, base, 512));
+    return { id, bukti: [...b.subarray(0, 32)].map((x) => x.toString(16).padStart(2, '0')).join(''), wrap: await crypto.subtle.importKey('raw', b.subarray(32), 'AES-GCM', false, ['unwrapKey']) };
+  }
+  // the server hands the game key only to the device that claimed the account
+  async function gameKey(id, wrap, dev) {
+    const r = await read('kunci/' + id, dev.t); if (!r.ok) throw fail('cabut'); const b = bytes((await r.json()).fields.k.stringValue);
+    return crypto.subtle.unwrapKey('raw', b.subarray(12), wrap, { name: 'AES-GCM', iv: b.subarray(0, 12) }, 'AES-GCM', false, ['decrypt']);
+  }
+  const ask = () => new Promise((ok) => { $('f').hidden = true; $('lock').hidden = false; $('yes').onclick = () => { $('lock').hidden = true; $('f').hidden = false; ok(true); }; $('no').onclick = () => { $('lock').hidden = true; $('f').hidden = false; ok(false); }; });
+  async function signIn(u, p) {
+    const a = await derive(u, p), c = await read(`cek/${a.id}/bukti/${a.bukti}`); if (c.status !== 404) throw fail(c.status === 403 ? 'salah' : 'sibuk');
+    const dev = await device(), own = await read('pasang/' + a.id, dev.t); if (own.status === 403) throw fail('lain');
+    if (own.status === 404) {
+      if (!(await ask())) return null; msg('Mengunci akun ke perangkat ini…', true);
+      const root = await docs(), r = await post(`https://firestore.googleapis.com/v1/${root}:commit`, { writes: [{ update: { name: `${root}/pasang/${a.id}`, fields: { uid: { stringValue: dev.uid }, bukti: { stringValue: a.bukti } } }, updateTransforms: [{ fieldPath: 'sejak', setToServerValue: 'REQUEST_TIME' }], currentDocument: { exists: false } }] }, { authorization: 'Bearer ' + dev.t });
+      if (!r.ok && !(await read('pasang/' + a.id, dev.t)).ok) throw fail('lain'); // someone else was a moment faster
+    } else if (!own.ok) throw fail('sibuk');
+    return { id: a.id, wrap: a.wrap, key: await gameKey(a.id, a.wrap, dev) };
   }
   async function open_(key) {
     const b = bytes((await getJson('paket.json')).isi); // plain JSON on purpose: download managers swallow binary files
     const zip = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.subarray(0, 12) }, key, b.subarray(12));
     const html = await new Response(new Blob([zip]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
-    window.SELA_KELUAR = async () => { try { await db('readwrite', (s) => s.delete('m')); } catch { /* nothing stored */ } location.reload(); };
+    window.SELA_KELUAR = async () => { try { await del('m'); } catch { /* nothing stored */ } location.reload(); };
     document.open(); document.write(html); document.close();
   }
   $('eye').onclick = () => { const s = $('p').type === 'password'; $('p').type = s ? 'text' : 'password'; $('eye').textContent = s ? 'Tutup' : 'Lihat'; };
   $('f').onsubmit = async (e) => {
     e.preventDefault(); $('go').disabled = true; msg('Memeriksa akun…', true);
     try {
-      const key = await unlock($('u').value, $('p').value); if (!key) { msg('Username atau password salah.'); $('go').disabled = false; return; }
-      if ($('k').checked) try { await db('readwrite', (s) => s.put(key, 'm')); } catch { /* private window: sign in each time */ }
-      msg('Akun cocok. Menyiapkan game…', true); await open_(key);
-    } catch (x) { console.error(x); msg(x.message === 'net' || x instanceof TypeError ? 'Tidak bisa mengambil game. Periksa internet lalu coba lagi.' : 'Browser ini belum mendukung. Perbarui Chrome atau Safari.'); $('go').disabled = false; }
+      const a = await signIn($('u').value, $('p').value); if (!a) { msg(''); $('go').disabled = false; return; }
+      if ($('k').checked) await put('m', { id: a.id, wrap: a.wrap }); else await del('m');
+      msg('Akun cocok. Menyiapkan game…', true); await open_(a.key);
+    } catch (x) { if (!x.code || !TEXT[x.code]) console.error(x); msg(TEXT[x.code] || (x.message === 'net' || x instanceof TypeError ? TEXT.net : 'Browser ini belum mendukung. Perbarui Chrome atau Safari.')); $('go').disabled = false; }
   };
   if (!window.isSecureContext || !window.DecompressionStream) { msg('Browser ini terlalu lama. Perbarui Chrome atau Safari dulu.'); $('go').disabled = true; return; }
-  (async () => { let k = null; try { k = await db('readonly', (s) => s.get('m')); } catch { return; } if (!k) return; $('go').disabled = true; msg('Membuka game…', true); try { await open_(k); } catch (x) { if (x.name === 'OperationError') { await db('readwrite', (s) => s.delete('m')); msg('Akses berubah. Silakan masuk lagi.'); } else msg('Tidak bisa mengambil game. Periksa internet.'); $('go').disabled = false; } })();
+  (async () => { let m = null; try { m = await get('m'); } catch { return; } if (!m || !m.wrap) return; $('go').disabled = true; msg('Membuka game…', true);
+    try { await open_(await gameKey(m.id, m.wrap, await device())); } catch (x) { if (x.code === 'cabut' || x.name === 'OperationError') { await del('m'); msg(TEXT.cabut); } else msg(TEXT[x.code] || TEXT.net); $('go').disabled = false; } })();
 })();
 </script>
 </body>
