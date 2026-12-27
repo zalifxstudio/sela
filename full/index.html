@@ -22,6 +22,7 @@ label { display: grid; gap: 3px; font-size: 13px; color: #b9c2d8; } input[type=t
 @media (max-aspect-ratio: 1/1) { body { grid-template-columns: 1fr; grid-template-rows: 28dvh 1fr; } main { padding: 24px; align-content: start; justify-items: center; } }
 @media (max-height: 480px) { form { gap: 7px; } h2 { font-size: 20px; } form > p { display: none; } .go { padding: 12px; } input[type=text], input[type=password] { padding: 8px 12px; } }
 [hidden] { display: none !important; } section { display: grid; gap: 12px; max-width: 380px; } .sub { font: 600 15px/1 inherit; font-family: inherit; min-height: 44px; border: 1px solid #46506e; border-radius: 99px; background: none; color: #fff; cursor: pointer; }
+.links { display: flex; flex-wrap: wrap; gap: 4px 18px; } .links a { padding: 8px 0; }
 </style>
 </head>
 <body>
@@ -31,7 +32,7 @@ label { display: grid; gap: 3px; font-size: 13px; color: #b9c2d8; } input[type=t
   <label>Username<input type="text" id="u" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
   <label>Password<span class="pw"><input type="password" id="p" autocomplete="current-password" autocapitalize="none" spellcheck="false" required><button type="button" id="eye">Lihat</button></span></label>
   <label class="keep"><input type="checkbox" id="k" checked> Tetap masuk di perangkat ini</label>
-  <button class="go" id="go">Masuk</button><div id="msg" role="status"></div><a href="../">Main demo dulu</a>
+  <button class="go" id="go">Masuk</button><div id="msg" role="status"></div><div class="links"><a href="../">Main demo</a><a id="buy" target="_blank" rel="noopener" hidden>Beli akun</a><a id="reset" target="_blank" rel="noopener" hidden>Minta reset</a><a id="mail" hidden>Email</a></div>
 </form>
 <section id="lock" hidden><h2>Kunci akun ke perangkat ini?</h2><p>Satu akun hanya untuk satu perangkat. Setelah dikunci, akun ini hanya bisa dibuka dari browser yang sedang kamu pakai sekarang.</p><p>Jangan pakai mode samaran, dan jangan hapus data browser. Kalau ganti HP, minta reset ke penjual.</p><button class="go" id="yes">Kunci dan main</button><button class="sub" id="no">Batal</button></section></main>
 <script>
@@ -46,6 +47,8 @@ label { display: grid; gap: 3px; font-size: 13px; color: #b9c2d8; } input[type=t
   let S; const conf = async () => (S ||= await getJson('server.json'));
   const call = async (url, opt) => { let r; try { r = await fetch(url, { cache: 'no-store', ...opt }); } catch { throw fail('net'); } if (r.status === 429 || r.status >= 500) throw fail('sibuk'); return r; };
   const post = (url, body, head) => call(url, { method: 'POST', headers: { 'content-type': 'application/json', ...head }, body: JSON.stringify(body) });
+  const chat = (t) => `https://wa.me/${S.wa}?text=${encodeURIComponent(t)}`, resetLink = () => { if (S?.wa) $('reset').href = chat(`Halo, saya mau minta reset akun SELA${name($('u').value) ? ': ' + name($('u').value) : ''}. Alasan: ganti perangkat.`); };
+  conf().then(() => { if (S.email) { $('mail').href = `mailto:${S.email}?subject=${encodeURIComponent('Akun SELA')}`; $('mail').hidden = false; } if (!S.wa) return; $('buy').href = chat('Halo, saya mau beli SELA versi full.'); resetLink(); $('buy').hidden = $('reset').hidden = false; $('u').oninput = resetLink; $('reset').onclick = resetLink; }).catch(() => { /* offline: sign-in shows its own message */ });
   // this browser's own identity: made once, kept even after signing out, because the account is tied to it
   async function device() {
     const K = '?key=' + (await conf()).kunciApi; let d; try { d = await get('perangkat'); } catch { throw fail('simpan'); }
